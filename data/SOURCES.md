@@ -113,3 +113,8 @@ The five that differ (the tofu row is the SR28 one; the app no longer uses it fo
 
 Label and chain figures had no second source and were not cross-checked. They were read through a page summariser, not
 by eye, so a transcription slip is possible.
+
+## Looked up live, not stored in foods.json
+- **USDA FoodData Central, Branded Foods** (public domain): barcode lookup and brand search. Label data supplied by manufacturers.
+- **Open Food Facts** (https://world.openfoodfacts.org, Open Database License): barcode lookup. Entered by volunteers.
+- Values that fail a calories-against-macros check are marked "best guess". Barcode reading: zxing-wasm 3.1.9 (MIT), on the phone.

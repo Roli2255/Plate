@@ -2,6 +2,7 @@ import * as Food from "./food.js";
 import { parse } from "./parse.js";
 import { createStore, mealForTime, localDate, requestPersistence } from "./store.js";
 import { computeGoals, insights } from "./goals.js";
+import { lookupCode, normalizeCode, searchBrands } from "./lookup.js";
 
 // ---- timings, all in one place ----
 const SOFT_MS = 2000;       // silence before what was said is saved
@@ -95,6 +96,16 @@ const getFood = (id) => {
 const words = (s) => String(s).toLowerCase().replace(/['’]/g, "").match(/[\p{L}\p{N}]+/gu) || [];
 const FILLER = new Set(["a", "an", "the", "my", "of", "some", "and", "with", "from", "serving", "servings", "bowl", "bowls", "batch", "leftover", "leftovers"]);
 const nameWords = (s) => words(s).filter((w) => !FILLER.has(w));
+// Foods that came from a package keep their barcode and brand among the learned food's aliases.
+const brandOf = (food) => food.aliases?.find((a) => a.startsWith("brand:"))?.slice(6) || "";
+const byCode = (code) => store.learnedFoods().find((f) => f.aliases.includes(code)) || null;
+function keepProduct(p) {
+  const old = store.learnedFoods().find((f) => (p.code && f.aliases.includes(p.code)) || words(f.name).join(" ") === words(p.name).join(" "));
+  if (old && p.code && old.aliases.includes(p.code)) return { food: old, fresh: false };
+  const food = store.learnFood({ name: p.name, qty: 1, unit: "serving", grams: p.grams, nutrients: p.nutrients, certainty: p.certainty,
+    aliases: [...new Set([...(old?.aliases || []), ...(p.code ? [p.code] : []), ...(p.brand ? [`brand:${p.brand}`] : [])])] });
+  return { food, fresh: !old };
+}
 // His own foods: saved batches and learned foods. An exact name beats everything in the library.
 function matchOwn(phrase) {
   const q = nameWords(phrase);
@@ -103,6 +114,9 @@ function matchOwn(phrase) {
   return own.map((food) => {
     const n = nameWords(food.name), hit = q.filter((w) => n.some((x) => x.startsWith(w))).length;
     if (hit < q.length) return { food, score: 0 };
+    // "nasoya tofu" means the Nasoya one he scanned, not tofu in general
+    const brand = words(brandOf(food));
+    if (brand.length && brand.some((w) => w.length > 2 && q.includes(w)) && q.length > 1) return { food, score: 0.92 + 0.07 * (hit / n.length) };
     return { food, score: q.length === n.length && q.every((w) => n.includes(w)) ? 1 : food.category === "batch" ? 0.7 + 0.25 * (hit / n.length) : 0.5 * (hit / n.length) };
   }).filter((x) => x.score).sort((a, b) => b.score - a.score);
 }
@@ -298,6 +312,7 @@ function closed(d) {
   settleDialogs();
   if (d.id === "pick-dlg") picked.clear();
   if (d.id === "quick-dlg") { quickFor = null; if ($("#settings-dlg").open) renderMyFoods(); }
+  if (d.id === "scan-dlg") endScan();
   if (d.id === "setup-dlg") store.setSettings({ setupDone: true });
   const id = d.id === "edit-dlg" && edit?.id;
   if (d.id === "edit-dlg") { edit = null; if (sess) { renderSession(); armSettle(); } }
@@ -524,10 +539,12 @@ const serve = (id, date, meal) => { const e = store.logServings(id, 1, { date, m
 
 // ---- pick ----
 const pickInput = $("#pick-search"), pickList = $("#pick-list");
+let brands = null;          // the online brand search: { q, state, list }
 let browseHtml = null;      // the category list is long and never changes, so it is built once
 function openPick() {
   rollDay();
   picked.clear();
+  brands = null;
   pickInput.value = "";
   open("#pick-dlg");
   $("#pick-title").textContent = `Adding to ${where(day, targetMeal())}`;
@@ -559,7 +576,7 @@ function renderPick() {
   const s = readStated(q), quick = row("quick", q ? `Enter calories for “${esc(s?.name || q)}”` : "Enter calories yourself");
   if (q) {
     const list = [...matchOwn(q).map((x) => x.food), ...Food.search(s?.name || q, 30)];
-    pickList.innerHTML = (s ? row("stated", `Log “${esc(s.name)}”, ${fmt(s.kcal)} kcal`) : "") + list.map(pickRow).join("") + quick;
+    pickList.innerHTML = (s ? row("stated", `Log “${esc(s.name)}”, ${fmt(s.kcal)} kcal`) : "") + brandRows(q) + (brands?.q === q ? `<li><h3>In your list</h3></li>` : "") + list.map(pickRow).join("") + quick;
     return;
   }
   const group = (name, fs) => (fs.length ? `<li><h3>${esc(name)}</h3></li>${fs.map(pickRow).join("")}` : "");
@@ -571,13 +588,91 @@ function renderPick() {
   pickList.innerHTML = group("Your batches", recipes().slice(0, 5).map(recipeFood)) + group("You log these often", often())
     + row("batch-new", "Make a batch of several servings") + quick + (picked.size ? browse() : (browseHtml ??= browse()));
 }
-function pickFood(id) {
+function brandRows(q) {
+  if (q.length < 3) return "";
+  if (brands?.q !== q) return `<li><button type="button" class="row act" data-act="brands" data-testid="brands"><span class="n">Search grocery brands for “${esc(q)}”</span></button></li>`;
+  const head = `<li><h3>Grocery brands, per serving</h3></li>`, say = (t) => `${head}<li><p class="row" role="status">${t}</p></li>`;
+  if (brands.state === "loading") return say("Searching the USDA brand list.");
+  if (brands.state === "busy") return say("The brand search is over its limit for now. Scan the barcode, or try again in an hour.");
+  if (brands.state === "failed") return say("The brand search needs a connection. Try again when you’re online.");
+  if (!brands.list.length) return say("No brand foods match. Try the brand plus one word, or scan it.");
+  return head + brands.list.map((p, i) => (p.foodId && getFood(p.foodId) ? pickRow(getFood(p.foodId)) : `<li><button type="button" class="row" data-act="brand-food" data-testid="brand-item" data-i="${i}" data-food="b${i}">
+    <span class="n">${esc(p.name)}<small>${esc(servingText(p))}</small></span><span class="k">${esc(fmtKcal(p.nutrients.kcal))}</span></button></li>`)).join("");
+}
+const servingText = (p) => (p.assumed ? "100 g, serving size not listed" : `${p.measure ? `${p.measure.toLowerCase()}, ` : ""}${fmt(p.grams)} g`);
+async function findBrands() {
+  const q = pickInput.value.trim(), mine = brands = { q, state: "loading", list: [] };
+  pickInput.blur();
+  renderPick();
+  try { mine.list = await searchBrands(readStated(q)?.name || q); mine.state = "ready"; } catch (e) { mine.state = e.code === "busy" ? "busy" : "failed"; }
+  if (brands === mine && $("#pick-dlg").open) renderPick();
+}
+function pickBrand(i) {
+  const p = brands.list[i], { food, fresh } = keepProduct(p);
+  p.foodId = food.id;
+  pickFood(food.id, fresh ? () => { store.removeLearned(food.id); p.foodId = null; } : null);
+}
+
+// ---- scan a barcode ----
+let scan = null;            // { stop, code }
+const scanNote = (t, enter = false) => { $("#scan-note").textContent = t; $("#scan-enter").hidden = !enter; };
+async function openScan() {
+  rollDay();
+  const mine = scan = { stop: null, code: null };
+  $("#scan-form").reset();
+  open("#scan-dlg");
+  $("#scan-title").focus();
+  scanNote(`Hold the barcode in the box. One serving goes to ${where(day, targetMeal())}.`);
+  try {
+    const { startScan } = await import("./scan.js");
+    if (scan !== mine) return;
+    const stop = await startScan($("#scan-video"), guard((code) => { if (scan === mine) lookUp(code); }));
+    if (scan === mine) mine.stop = stop; else stop();
+  } catch (e) {
+    console.error(e);
+    if (scan === mine && !mine.code) scanNote(e.name === "NotAllowedError" ? "The camera is off for Plate. Allow it when asked, or type the number below." : "The camera didn’t start. Type the number below instead.");
+  }
+}
+async function lookUp(code) {
+  const mine = scan;
+  mine.code = code;
+  const own = byCode(code);
+  if (own) { logScanned(own, false); return; }
+  scanNote("Got it. Looking it up.");
+  let p = null;
+  try { p = await lookupCode(code); } catch (e) {
+    if (scan === mine) scanNote(e.code === "busy" ? "The food databases are busy. Try again in a minute, or enter it from the label." : "Looking up a new food needs a connection. You can enter it from the label instead.", true);
+    return;
+  }
+  if (scan !== mine) return;
+  if (!p) { scanNote("That one isn’t in either database. Enter it once and Plate will know it next time.", true); return; }
+  const { food, fresh } = keepProduct(p);
+  logScanned(food, fresh, p.assumed);
+}
+function logScanned(food, fresh, assumed = false) {
+  const { entry } = toEntry(food, 1, defUnit(food), day, targetMeal(), "pick");
+  close("#scan-dlg");
+  const [saved] = store.addEntries([{ ...entry, certainty: food.certainty, said: food.name, approx: assumed }]);
+  render();
+  logged(saved, fresh ? () => store.removeLearned(food.id) : null);
+}
+function endScan() { scan?.stop?.(); scan = null; }
+$("#scan-form").addEventListener("submit", guard((e) => {
+  e.preventDefault();
+  const raw = e.target.elements.namedItem("code").value, code = normalizeCode(raw) || normalizeCode(raw, "UPC-E");
+  if (!code) { scanNote("Check the number. A barcode has 8, 12 or 13 digits, with the small ones at each end."); return; }
+  document.activeElement.blur();
+  scan.stop?.();
+  lookUp(code);
+}));
+
+function pickFood(id, extra) {
   if (picked.has(id)) { pickStep(id, 1); return; }
   const f = getFood(id), { entry } = toEntry(f, defQty(f), defUnit(f), day, targetMeal(), "pick");
   const [saved] = store.addEntries([f.certainty ? { ...entry, certainty: f.certainty, said: f.name } : entry]);
   picked.set(id, saved);
   renderPickKeep();
-  logged(saved, () => { picked.delete(id); renderPickKeep(); });
+  logged(saved, () => { picked.delete(id); extra?.(); renderPickKeep(); });
 }
 function pickStep(id, dir) {
   const e = picked.get(id), step = e.unit === "g" ? 10 : dir < 0 && e.qty <= 1 ? 0.5 : 1, qty = e.qty + dir * step;
@@ -598,13 +693,15 @@ pickList.addEventListener("touchmove", () => { if (document.activeElement === pi
 
 // ---- enter calories yourself, or correct a learned food ----
 const quickForm = $("#quick-form");
-function openQuick(text, food = null) {
+let quickCode = null;       // the barcode waiting for numbers from its label
+function openQuick(text, food = null, code = null) {
+  quickCode = code;
   const s = readStated(text || ""), field = (n) => quickForm.elements.namedItem(n), n = food?.serving.nutrients;
   quickForm.reset();
   $("#quick-err").textContent = "";
   open("#quick-dlg");
   quickFor = food;
-  $("#quick-title").textContent = food ? "Fix this food" : "Enter calories yourself";
+  $("#quick-title").textContent = food ? "Fix this food" : code ? "From the label, per serving" : "Enter calories yourself";
   $("#quick-form [type=submit] span").textContent = food ? "Save" : "Log";
   $("#quick-remove").hidden = !food;
   field("name").value = food?.name || s?.name || text || "";
@@ -617,6 +714,7 @@ function logStated(name, kcal, macros = []) {
   if (macros.some(isNum)) { MACROS.forEach((m, i) => { entry.nutrients[m] = macros[i]; }); entry.estimated = false; if (macros.every(isNum)) entry.certainty = "known"; }
   close("#quick-dlg"); close("#pick-dlg");
   const [saved] = store.addEntries([entry]), learned = learn(entry);
+  if (quickCode && learned) { const f = getFood(learned.id); store.updateLearned(f.id, { aliases: [...new Set([...f.aliases, quickCode])] }); quickCode = null; }
   logged(saved, () => unlearn([learned]));
 }
 quickForm.addEventListener("submit", guard((e) => {
@@ -624,6 +722,7 @@ quickForm.addEventListener("submit", guard((e) => {
   const v = Object.fromEntries(new FormData(quickForm)), kcal = num(v.kcal), macros = MACROS.map((m) => num(v[m])), name = v.name.trim();
   if (kcal === null || kcal < 0 || kcal > 10000) { $("#quick-err").textContent = "Enter the calories as a number."; quickForm.elements.namedItem("kcal").focus(); return; }
   if (macros.some((x, i) => (x === null && v[MACROS[i]].trim()) || x < 0)) { $("#quick-err").textContent = "Protein, carbs and fat need to be numbers, or blank."; return; }
+  if (!quickFor && quickCode && !name) { $("#quick-err").textContent = "Give it a name, so you can find it again."; quickForm.elements.namedItem("name").focus(); return; }
   if (!quickFor) { logStated(name, kcal, macros); return; }
   store.updateLearned(quickFor.id, macros.some(isNum) ? { name, statedKcal: kcal, nutrients: { kcal, protein: macros[0], carbs: macros[1], fat: macros[2] } } : { name, statedKcal: kcal, nutrients: stated(kcal, name).nutrients, certainty: "macros" });
   close("#quick-dlg");
@@ -857,7 +956,8 @@ $("#import-file").addEventListener("change", async (e) => {
 const goDay = (d) => { day = d > today ? today : d; mealChoice = null; render(); scrollTo(0, 0); };
 const actions = {
   ...sessActions,
-  talk: () => openTalk(), pick: openPick, settings: openSettings, export: () => exportBackup().catch((err) => toast(explain(err))),
+  talk: () => openTalk(), pick: openPick, scan: openScan, brands: findBrands, "brand-food": (b) => pickBrand(+b.dataset.i),
+  "scan-enter": () => { const { code } = scan; close("#scan-dlg"); openQuick("", null, code); }, settings: openSettings, export: () => exportBackup().catch((err) => toast(explain(err))),
   import: () => $("#import-file").click(),
   close: (b) => close(`#${b.closest("dialog").id}`),
   reload: () => { foodsState = "loading"; render(); loadFoodList(); },
@@ -890,7 +990,7 @@ const actions = {
   "setup-back": () => { keepSetup(); setup.at--; renderSetup(); },
   "setup-skip": () => { const asked = setup.at > 0; if (asked) keepSetup(); endSetup(asked); },
 };
-const ONE_TAP = new Set(["repeat", "serve", "pick-food", "stated", "batch-log"]);
+const ONE_TAP = new Set(["repeat", "serve", "pick-food", "brand-food", "stated", "batch-log"]);
 document.addEventListener("click", guard((e) => {
   const b = e.target.closest("[data-act]");
   if (!b || b.disabled) return;
@@ -920,7 +1020,7 @@ let hiddenAt = 0, updateReady = false;
 const saveNow = guard(() => { if (sess?.dirty) soft(); });
 addEventListener("pagehide", saveNow);
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) { hiddenAt = Date.now(); saveNow(); return; }
+  if (document.hidden) { hiddenAt = Date.now(); saveNow(); if ($("#scan-dlg").open) close("#scan-dlg"); return; }
   if ($("dialog[open]")) return;
   if (updateReady) { location.reload(); return; }
   rollDay();

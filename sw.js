@@ -4,7 +4,8 @@
 const VERSION = "1";
 const FILES = [
   "./", "css/app.css", "css/fonts/familjen-grotesk.woff2", "manifest.webmanifest",
-  "js/ui.js", "js/food.js", "js/parse.js", "js/store.js", "js/goals.js", "data/foods.json",
+  "js/ui.js", "js/food.js", "js/parse.js", "js/store.js", "js/goals.js", "js/lookup.js", "js/scan.js",
+  "vendor/zxing/reader/index.js", "vendor/zxing/share.js", "vendor/zxing/zxing_reader.wasm", "data/foods.json",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png",
 ];
 // github.io shares one origin between projects, so cache names carry this app's path.

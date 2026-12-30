@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-JSQdQLzhqQ0cr/hULbpO+oW6RnN650Ld3CAmD6sSjSI='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-JSQdQLzhqQ0cr/hULbpO+oW6RnN650Ld3CAmD6sSjSI='; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.nal.usda.gov https://world.openfoodfacts.org; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
 <title>Plate</title>
 <meta name="description" content="A private food log. Say it or pick it.">
 <meta name="robots" content="noindex">
@@ -68,6 +68,7 @@
   <div class="two">
     <button type="button" class="plate solid" data-act="talk" data-testid="talk"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg><span>Talk or type</span></button>
     <button type="button" class="plate" data-act="pick" data-testid="pick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5h16M4 12h16M4 17.5h10"/></svg><span>Pick</span></button>
+    <button type="button" class="plate" data-act="scan" data-testid="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6v12M8 6v12M11 6v12M15 6v12M17.5 6v12M20.5 6v12"/></svg><span>Scan</span></button>
   </div>
 </nav>
 
@@ -88,6 +89,14 @@
   <label class="sr" for="pick-search">Search foods</label>
   <input id="pick-search" data-testid="pick-search" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Search, or name and calories">
   <ul id="pick-list" class="scroll list"></ul>
+</dialog>
+
+<dialog id="scan-dlg" class="full" aria-labelledby="scan-title">
+  <div class="dlg-head"><h2 id="scan-title" tabindex="-1">Scan a barcode</h2><button type="button" class="text-btn" data-act="close">Close</button></div>
+  <div class="cam"><video id="scan-video" playsinline muted autoplay aria-label="Camera"></video><i aria-hidden="true"></i></div>
+  <p id="scan-note" role="status"></p>
+  <button type="button" class="plate wide" id="scan-enter" data-act="scan-enter" data-testid="scan-enter" hidden><span>Enter it from the label</span></button>
+  <form id="scan-form" novalidate><label class="field">Or type the number under the bars <input name="code" type="text" inputmode="numeric" autocomplete="off" maxlength="18" data-testid="scan-code"></label><button class="plate" type="submit"><span>Look up</span></button></form>
 </dialog>
 
 <dialog id="quick-dlg" class="sheet" aria-labelledby="quick-title">
@@ -115,6 +124,8 @@
     <form id="prefs"></form>
     <section class="part"><h3>My foods</h3><ul id="my-foods" class="list" data-testid="my-foods"></ul></section>
     <section class="part">
+      <h3>Brand foods</h3>
+      <p>Scanning and brand search ask two public databases, USDA FoodData Central and Open Food Facts. They receive the barcode or the words you search for, never your log.</p>
       <h3>Backup</h3>
       <p>Your log is only on this phone. Save a copy now and then.</p>
       <div class="two">
